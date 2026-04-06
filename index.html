@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="532减脂">
+<meta name="theme-color" content="#0a0a0f">
+<title>532 减脂追踪器</title>
+<link rel="manifest" href="data:application/json;base64,eyJuYW1lIjoiNTMyIOWHj+iEgiIsInNob3J0X25hbWUiOiI1MzLlh4/ohIIiLCJzdGFydF91cmwiOiIuIiwiZGlzcGxheSI6InN0YW5kYWxvbmUiLCJiYWNrZ3JvdW5kX2NvbG9yIjoiIzBhMGEwZiIsInRoZW1lX2NvbG9yIjoiIzBhMGEwZiJ9">
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;background:#0a0a0f;color:#fff;font-family:-apple-system,'SF Pro Display','PingFang SC','Helvetica Neue',sans-serif;overflow-x:hidden;-webkit-font-smoothing:antialiased}
+input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+input[type=number]{-moz-appearance:textfield}
+input::placeholder{color:rgba(255,255,255,0.25)}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+const PREFIX = "macro532_";
+function load(key, fallback) {
+  try { const v = localStorage.getItem(PREFIX + key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
+}
+function save(key, value) {
+  try { localStorage.setItem(PREFIX + key, JSON.stringify(value)); } catch(e) { console.error(e); }
+}
+
+const today = () => new Date().toISOString().slice(0, 10);
+const weekStart = (dateStr) => {
+  const d = new Date(dateStr);
+  const day = d.getDay();
+  const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+  return new Date(d.setDate(diff)).toISOString().slice(0, 10);
+};
+const formatDate = (s) => new Date(s + "T00:00:00").toLocaleDateString("zh-CN", { month: "short", day: "numeric", weekday: "short" });
+const shortDay = (s) => new Date(s + "T00:00:00").toLocaleDateString("zh-CN", { weekday: "short" });
+const weekLabel = (s) => { const d = new Date(s + "T00:00:00"); return `${d.getMonth()+1}/${d.getDate()}`; };
+
+const PLAN = { protein: 158, fat: 47, startCarb: 263, minCarb: 120, startWeight: 95, goalWeight: 75, weeklyLossMin: 0.03, weeklyLossMax: 0.05 };
+
+function Ring({ value, max, color, size = 64, stroke = 6, label, unit = "g" }) {
+  const r = (size - stroke) / 2, c = 2 * Math.PI * r, pct = Math.min(value / max, 1), off = c * (1 - pct), over = value > max;
+  return React.createElement("div", { style: { display: "flex", flexDirection: "column", alignItems: "center", gap: 2 } },
+    React.createElement("svg", { width: size, height: size, style: { transform: "rotate(-90deg)" } },
+      React.createElement("circle", { cx: size/2, cy: size/2, r, fill: "none", stroke: "rgba(255,255,255,0.08)", strokeWidth: stroke }),
+      React.createElement("circle", { cx: size/2, cy: size/2, r, fill: "none", stroke: over ? "#ff4d6a" : color, strokeWidth: stroke, strokeDasharray: c, strokeDashoffset: off, strokeLinecap: "round", style: { transition: "stroke-dashoffset 0.5s ease" } })
+    ),
+    React.createElement("span", { style: { fontSize: 13, fontWeight: 700, color: over ? "#ff4d6a" : color, fontVariantNumeric: "tabular-nums" } }, value, React.createElement("span", { style: { fontSize: 10, opacity: 0.7 } }, unit)),
+    React.createElement("span", { style: { fontSize: 10, color: "rgba(255,255,255,0.45)", textTransform: "uppercase", letterSpacing: 1 } }, label)
+  );
+}
+
+function MiniBar({ data, max, color, height = 80 }) {
+  return React.createElement("div", { style: { display: "flex", alignItems: "flex-end", gap: 3, height } },
+    data.map((d, i) => React.createElement("div", { key: i, style: { display: "flex", flexDirection: "column", alignItems: "center", flex: 1, gap: 2 } },
+      React.createElement("div", { style: { width: "100%", maxWidth: 28, borderRadius: 4, background: d.value > 0 ? color : "rgba(255,255,255,0.06)", height: max > 0 ? Math.max(4, (d.value / max) * (height - 20)) : 4, transition: "height 0.3s ease" } }),
+      React.createElement("span", { style: { fontSize: 9, color: "rgba(255,255,255,0.4)" } }, d.label)
+    ))
+  );
+}
+
+function WeightTrendChart({ weeklyData, plan }) {
+  const W = 370, H = 240, pL = 42, pR = 16, pT = 20, pB = 36;
+  const cW = W - pL - pR, cH = H - pT - pB;
+  if (weeklyData.length < 1) return React.createElement("div", { style: { textAlign: "center", padding: 40, color: "rgba(255,255,255,0.3)", fontSize: 13 } }, "记录体重后这里会显示趋势图");
+
+  const nW = Math.max(weeklyData.length, 8);
+  const sW = weeklyData[0]?.avgWeight || plan.startWeight;
+  const tMin = [], tMax = [];
+  for (let i = 0; i <= nW; i++) { tMin.push(sW * Math.pow(1 - plan.weeklyLossMax, i)); tMax.push(sW * Math.pow(1 - plan.weeklyLossMin, i)); }
+
+  const allV = [...weeklyData.map(d => d.avgWeight), ...tMin.slice(0, nW+1), ...tMax.slice(0, nW+1), plan.goalWeight].filter(Boolean);
+  const yMin = Math.floor(Math.min(...allV) - 1), yMax = Math.ceil(Math.max(...allV) + 1), yR = yMax - yMin;
+  const xS = i => pL + (i / nW) * cW, yS = v => pT + ((yMax - v) / yR) * cH;
+
+  let band = "";
+  for (let i = 0; i <= nW; i++) band += (i === 0 ? "M" : "L") + `${xS(i)},${yS(tMax[i])} `;
+  for (let i = nW; i >= 0; i--) band += `L${xS(i)},${yS(tMin[i])} `;
+  band += "Z";
+
+  const tcl = Array.from({ length: nW + 1 }, (_, i) => (i === 0 ? "M" : "L") + `${xS(i)},${yS((tMax[i] + tMin[i]) / 2)}`).join(" ");
+  const al = weeklyData.map((d, i) => (i === 0 ? "M" : "L") + `${xS(i)},${yS(d.avgWeight)}`).join(" ");
+  const gY = yS(plan.goalWeight);
+  const yTicks = [];
+  const step = yR > 15 ? 5 : yR > 8 ? 2 : 1;
+  for (let v = Math.ceil(yMin / step) * step; v <= yMax; v += step) yTicks.push(v);
+
+  return React.createElement("svg", { width: "100%", viewBox: `0 0 ${W} ${H}`, style: { overflow: "visible" } },
+    yTicks.map(v => React.createElement("g", { key: v },
+      React.createElement("line", { x1: pL, x2: W - pR, y1: yS(v), y2: yS(v), stroke: "rgba(255,255,255,0.06)", strokeWidth: 1 }),
+      React.createElement("text", { x: pL - 6, y: yS(v) + 4, fill: "rgba(255,255,255,0.3)", fontSize: 10, textAnchor: "end", fontFamily: "system-ui" }, v)
+    )),
+    weeklyData.map((d, i) => React.createElement("text", { key: i, x: xS(i), y: H - 6, fill: "rgba(255,255,255,0.35)", fontSize: 9, textAnchor: "middle", fontFamily: "system-ui" }, d.label)),
+    React.createElement("path", { d: band, fill: "rgba(110,231,183,0.08)" }),
+    React.createElement("path", { d: tcl, fill: "none", stroke: "rgba(110,231,183,0.25)", strokeWidth: 1.5, strokeDasharray: "6 4" }),
+    React.createElement("line", { x1: pL, x2: W - pR, y1: gY, y2: gY, stroke: "rgba(251,191,36,0.4)", strokeWidth: 1, strokeDasharray: "4 4" }),
+    React.createElement("text", { x: W - pR + 2, y: gY + 3, fill: "#fbbf24", fontSize: 9, fontFamily: "system-ui", opacity: 0.7 }, plan.goalWeight),
+    weeklyData.length > 1 && React.createElement("path", { d: al, fill: "none", stroke: "#6ee7b7", strokeWidth: 2.5, strokeLinecap: "round", strokeLinejoin: "round" }),
+    weeklyData.map((d, i) => {
+      const x = xS(i), y = yS(d.avgWeight), inR = d.avgWeight <= tMax[i] && d.avgWeight >= tMin[i];
+      return React.createElement("g", { key: i },
+        React.createElement("circle", { cx: x, cy: y, r: 5, fill: inR ? "#6ee7b7" : "#ff4d6a" }),
+        React.createElement("circle", { cx: x, cy: y, r: 3, fill: "#0a0a0f" }),
+        React.createElement("text", { x, y: y - 10, fill: inR ? "#6ee7b7" : "#ff4d6a", fontSize: 10, fontWeight: "700", textAnchor: "middle", fontFamily: "system-ui" }, d.avgWeight.toFixed(1))
+      );
+    })
+  );
+}
+
+const TABS = ["today", "trend", "week", "plan"];
+const TAB_LABELS = { today: "今日", trend: "趋势", week: "本周", plan: "计划" };
+
+function App() {
+  const [logs, setLogs] = useState(() => load("logs", {}));
+  const [weights, setWeights] = useState(() => load("weights", {}));
+  const [carbTarget, setCarbTarget] = useState(() => load("carbTarget", PLAN.startCarb));
+  const [lossRate, setLossRate] = useState(() => load("lossRate", 4));
+  const [tab, setTab] = useState("today");
+  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState({ carb: "", protein: "", fat: "", note: "" });
+  const [weightInput, setWeightInput] = useState("");
+  const [selectedDate, setSelectedDate] = useState(today());
+
+  useEffect(() => { save("logs", logs); }, [logs]);
+  useEffect(() => { save("weights", weights); }, [weights]);
+  useEffect(() => { save("carbTarget", carbTarget); }, [carbTarget]);
+  useEffect(() => { save("lossRate", lossRate); }, [lossRate]);
+
+  const todayLogs = logs[selectedDate] || [];
+  const todayCarb = todayLogs.reduce((s, l) => s + (l.carb || 0), 0);
+  const todayProtein = todayLogs.reduce((s, l) => s + (l.protein || 0), 0);
+  const todayFat = todayLogs.reduce((s, l) => s + (l.fat || 0), 0);
+  const todayCal = todayCarb * 4 + todayProtein * 4 + todayFat * 9;
+  const targetCal = carbTarget * 4 + PLAN.protein * 4 + PLAN.fat * 9;
+
+  const ws = weekStart(selectedDate);
+  const weekDates = Array.from({ length: 7 }, (_, i) => { const d = new Date(ws + "T00:00:00"); d.setDate(d.getDate() + i); return d.toISOString().slice(0, 10); });
+  const weekData = weekDates.map(date => { const dl = logs[date] || []; const c = dl.reduce((s, l) => s + (l.carb||0), 0); const p = dl.reduce((s, l) => s + (l.protein||0), 0); const f = dl.reduce((s, l) => s + (l.fat||0), 0); return { date, carb: c, protein: p, fat: f, cal: c*4+p*4+f*9 }; });
+  const weekAvgCal = Math.round(weekData.reduce((s, d) => s + d.cal, 0) / 7);
+  const weekAvgCarb = Math.round(weekData.reduce((s, d) => s + d.carb, 0) / 7);
+  const weekAvgProtein = Math.round(weekData.reduce((s, d) => s + d.protein, 0) / 7);
+  const weekAvgFat = Math.round(weekData.reduce((s, d) => s + d.fat, 0) / 7);
+
+  const sortedWD = Object.keys(weights).sort();
+  const latestWeight = sortedWD.length > 0 ? weights[sortedWD[sortedWD.length - 1]] : PLAN.startWeight;
+  const progress = Math.max(0, Math.min(1, (PLAN.startWeight - latestWeight) / (PLAN.startWeight - PLAN.goalWeight)));
+
+  const buildWeeklyWeights = () => {
+    if (sortedWD.length === 0) return [];
+    const fws = weekStart(sortedWD[0]), last = sortedWD[sortedWD.length - 1];
+    const wks = {};
+    sortedWD.forEach(d => { const w = weekStart(d); if (!wks[w]) wks[w] = []; wks[w].push(weights[d]); });
+    const res = [];
+    let cur = new Date(fws + "T00:00:00"); const end = new Date(last + "T00:00:00"); end.setDate(end.getDate() + 7);
+    while (cur <= end) { const k = cur.toISOString().slice(0, 10); if (wks[k]) { const a = wks[k]; res.push({ weekStart: k, avgWeight: parseFloat((a.reduce((x, y) => x+y, 0)/a.length).toFixed(1)), label: weekLabel(k), count: a.length }); } cur.setDate(cur.getDate() + 7); }
+    return res;
+  };
+  const weeklyWeights = buildWeeklyWeights();
+
+  const trendStats = () => {
+    if (weeklyWeights.length < 2) return null;
+    const f = weeklyWeights[0].avgWeight, l = weeklyWeights[weeklyWeights.length-1].avgWeight, tl = f-l, wk = weeklyWeights.length-1;
+    return { totalLoss: tl, weeks: wk, avgPerWeek: tl/wk, pctPerWeek: (tl/wk/f)*100, expectedWeight: f*Math.pow(1-lossRate/100, wk), diff: l-(f*Math.pow(1-lossRate/100, wk)), first: f, last: l };
+  };
+  const stats = trendStats();
+
+  const addMeal = () => {
+    const c = parseFloat(form.carb)||0, p = parseFloat(form.protein)||0, f = parseFloat(form.fat)||0;
+    if (c===0&&p===0&&f===0) return;
+    const entry = { carb: c, protein: p, fat: f, note: form.note, time: new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) };
+    setLogs(prev => ({ ...prev, [selectedDate]: [...(prev[selectedDate]||[]), entry] }));
+    setForm({ carb: "", protein: "", fat: "", note: "" }); setAdding(false);
+  };
+  const deleteLog = idx => setLogs(prev => { const a = [...(prev[selectedDate]||[])]; a.splice(idx, 1); return { ...prev, [selectedDate]: a }; });
+  const logWeight = () => { const w = parseFloat(weightInput); if (!w||w<40||w>200) return; setWeights(prev => ({ ...prev, [selectedDate]: w })); setWeightInput(""); };
+  const adjustCarb = delta => setCarbTarget(prev => Math.max(PLAN.minCarb, Math.min(PLAN.startCarb, prev + delta)));
+
+  const IS = { background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 12, padding: "12px 14px", color: "#fff", fontSize: 15, outline: "none", width: "100%", boxSizing: "border-box", fontVariantNumeric: "tabular-nums" };
+
+  const e = React.createElement;
+  return e("div", { style: { minHeight: "100vh", background: "#0a0a0f", color: "#fff", fontFamily: "-apple-system,'SF Pro Display','PingFang SC',sans-serif", maxWidth: 430, margin: "0 auto", paddingBottom: 100, paddingTop: "env(safe-area-inset-top)" } },
+
+    // Header
+    e("div", { style: { padding: "20px 20px 0", display: "flex", justifyContent: "space-between", alignItems: "center" } },
+      e("div", null,
+        e("div", { style: { fontSize: 22, fontWeight: 800, letterSpacing: -0.5 } }, "532 减脂"),
+        e("div", { style: { fontSize: 12, color: "rgba(255,255,255,0.35)", marginTop: 2 } }, "碳水渐降追踪器")
+      ),
+      e("div", { style: { textAlign: "right" } },
+        e("div", { style: { fontSize: 28, fontWeight: 800, color: "#6ee7b7", fontVariantNumeric: "tabular-nums" } }, latestWeight, e("span", { style: { fontSize: 13, opacity: 0.6 } }, "kg")),
+        e("div", { style: { fontSize: 10, color: "rgba(255,255,255,0.3)" } }, "目标 ", PLAN.goalWeight, "kg")
+      )
+    ),
+
+    // Progress
+    e("div", { style: { margin: "16px 20px 0", background: "rgba(255,255,255,0.06)", borderRadius: 100, height: 6, overflow: "hidden" } },
+      e("div", { style: { height: "100%", borderRadius: 100, background: "linear-gradient(90deg, #6ee7b7, #34d399)", width: `${progress*100}%`, transition: "width 0.5s" } })
+    ),
+    e("div", { style: { display: "flex", justifyContent: "space-between", padding: "4px 20px 0", fontSize: 10, color: "rgba(255,255,255,0.3)" } },
+      e("span", null, PLAN.startWeight, "kg"),
+      e("span", null, "已减 ", (PLAN.startWeight - latestWeight).toFixed(1), "kg · ", (progress*100).toFixed(0), "%"),
+      e("span", null, PLAN.goalWeight, "kg")
+    ),
+
+    // Tabs
+    e("div", { style: { display: "flex", margin: "20px 20px 0", background: "rgba(255,255,255,0.04)", borderRadius: 14, padding: 3 } },
+      TABS.map(t => e("button", { key: t, onClick: () => setTab(t), style: { flex: 1, padding: "10px 0", borderRadius: 12, border: "none", background: tab===t ? "rgba(255,255,255,0.1)" : "transparent", color: tab===t ? "#fff" : "rgba(255,255,255,0.4)", fontSize: 13, fontWeight: 600, cursor: "pointer", transition: "all 0.2s" } }, TAB_LABELS[t]))
+    ),
+
+    // TODAY
+    tab === "today" && e("div", { style: { padding: "16px 20px" } },
+      e("div", { style: { display: "flex", alignItems: "center", justifyContent: "center", gap: 16, marginBottom: 20 } },
+        e("button", { onClick: () => { const d = new Date(selectedDate+"T00:00:00"); d.setDate(d.getDate()-1); setSelectedDate(d.toISOString().slice(0,10)); }, style: { background: "none", border: "none", color: "rgba(255,255,255,0.5)", fontSize: 20, cursor: "pointer", padding: 8 } }, "‹"),
+        e("span", { style: { fontSize: 15, fontWeight: 600 } }, selectedDate === today() ? "今天" : formatDate(selectedDate)),
+        e("button", { onClick: () => { const d = new Date(selectedDate+"T00:00:00"); d.setDate(d.getDate()+1); setSelectedDate(d.toISOString().slice(0,10)); }, style: { background: "none", border: "none", color: "rgba(255,255,255,0.5)", fontSize: 20, cursor: "pointer", padding: 8 } }, "›")
+      ),
+      e("div", { style: { display: "flex", justifyContent: "space-around", marginBottom: 8 } },
+        e(Ring, { value: todayCal, max: targetCal, color: "#fbbf24", size: 72, stroke: 5, label: "热量", unit: "kcal" }),
+        e(Ring, { value: todayCarb, max: carbTarget, color: "#60a5fa", size: 72, stroke: 5, label: "碳水" }),
+        e(Ring, { value: todayProtein, max: PLAN.protein, color: "#f472b6", size: 72, stroke: 5, label: "蛋白质" }),
+        e(Ring, { value: todayFat, max: PLAN.fat, color: "#a78bfa", size: 72, stroke: 5, label: "脂肪" })
+      ),
+      e("div", { style: { textAlign: "center", fontSize: 12, color: "rgba(255,255,255,0.35)", marginBottom: 20 } },
+        "剩余碳水 ", e("span", { style: { color: "#60a5fa", fontWeight: 700 } }, Math.max(0, carbTarget-todayCarb), "g"),
+        " · 蛋白质 ", e("span", { style: { color: "#f472b6", fontWeight: 700 } }, Math.max(0, PLAN.protein-todayProtein), "g"),
+        " · 脂肪 ", e("span", { style: { color: "#a78bfa", fontWeight: 700 } }, Math.max(0, PLAN.fat-todayFat), "g")
+      ),
+      todayLogs.length > 0 && e("div", { style: { marginBottom: 16 } },
+        todayLogs.map((l, i) => e("div", { key: i, style: { display: "flex", alignItems: "center", padding: "12px 14px", background: "rgba(255,255,255,0.03)", borderRadius: 14, marginBottom: 6 } },
+          e("div", { style: { flex: 1 } },
+            e("div", { style: { fontSize: 13, fontWeight: 600, marginBottom: 2 } }, l.note || `记录 ${i+1}`),
+            e("div", { style: { fontSize: 11, color: "rgba(255,255,255,0.4)" } }, l.time && e("span", { style: { marginRight: 8 } }, l.time), "碳 ", l.carb, "g · 蛋白 ", l.protein, "g · 脂 ", l.fat, "g")
+          ),
+          e("div", { style: { fontSize: 14, fontWeight: 700, color: "#fbbf24", marginRight: 10 } }, l.carb*4+l.protein*4+l.fat*9),
+          e("button", { onClick: () => deleteLog(i), style: { background: "none", border: "none", color: "rgba(255,255,255,0.2)", fontSize: 18, cursor: "pointer", padding: 4 } }, "×")
+        ))
+      ),
+      adding ? e("div", { style: { background: "rgba(255,255,255,0.04)", borderRadius: 18, padding: 18, marginBottom: 12 } },
+        e("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 14 } }, "添加饮食记录"),
+        e("input", { placeholder: "备注（早餐/午餐/晚餐/加餐）", value: form.note, onChange: ev => setForm({...form, note: ev.target.value}), style: { ...IS, marginBottom: 10 } }),
+        e("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 14 } },
+          e("div", null, e("div", { style: { fontSize: 10, color: "#60a5fa", marginBottom: 4, textTransform: "uppercase", letterSpacing: 1 } }, "碳水 g"), e("input", { type: "number", inputMode: "decimal", placeholder: "0", value: form.carb, onChange: ev => setForm({...form, carb: ev.target.value}), style: IS })),
+          e("div", null, e("div", { style: { fontSize: 10, color: "#f472b6", marginBottom: 4, textTransform: "uppercase", letterSpacing: 1 } }, "蛋白质 g"), e("input", { type: "number", inputMode: "decimal", placeholder: "0", value: form.protein, onChange: ev => setForm({...form, protein: ev.target.value}), style: IS })),
+          e("div", null, e("div", { style: { fontSize: 10, color: "#a78bfa", marginBottom: 4, textTransform: "uppercase", letterSpacing: 1 } }, "脂肪 g"), e("input", { type: "number", inputMode: "decimal", placeholder: "0", value: form.fat, onChange: ev => setForm({...form, fat: ev.target.value}), style: IS }))
+        ),
+        e("div", { style: { display: "flex", gap: 8 } },
+          e("button", { onClick: () => setAdding(false), style: { flex: 1, padding: 14, borderRadius: 14, border: "1px solid rgba(255,255,255,0.1)", background: "transparent", color: "rgba(255,255,255,0.5)", fontSize: 14, fontWeight: 600, cursor: "pointer" } }, "取消"),
+          e("button", { onClick: addMeal, style: { flex: 2, padding: 14, borderRadius: 14, border: "none", background: "linear-gradient(135deg, #6ee7b7, #34d399)", color: "#0a0a0f", fontSize: 14, fontWeight: 700, cursor: "pointer" } }, "保存")
+        )
+      ) : e("button", { onClick: () => setAdding(true), style: { width: "100%", padding: 16, borderRadius: 16, border: "1px dashed rgba(255,255,255,0.12)", background: "transparent", color: "rgba(255,255,255,0.4)", fontSize: 14, fontWeight: 600, cursor: "pointer", marginBottom: 12 } }, "+ 添加饮食记录"),
+      e("div", { style: { background: "rgba(255,255,255,0.04)", borderRadius: 18, padding: 16, display: "flex", alignItems: "center", gap: 10 } },
+        e("div", { style: { fontSize: 13, fontWeight: 600, whiteSpace: "nowrap" } }, "今日体重"),
+        e("input", { type: "number", inputMode: "decimal", placeholder: weights[selectedDate] ? String(weights[selectedDate]) : "kg", value: weightInput, onChange: ev => setWeightInput(ev.target.value), style: { ...IS, flex: 1 } }),
+        e("button", { onClick: logWeight, style: { padding: "12px 20px", borderRadius: 12, border: "none", background: "#6ee7b7", color: "#0a0a0f", fontSize: 13, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" } }, "记录")
+      ),
+      weights[selectedDate] && e("div", { style: { textAlign: "center", fontSize: 12, color: "rgba(255,255,255,0.3)", marginTop: 6 } }, "已记录: ", weights[selectedDate], "kg")
+    ),
+
+    // TREND
+    tab === "trend" && e("div", { style: { padding: "16px 20px" } },
+      e("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 4 } }, "减脂趋势"),
+      e("div", { style: { fontSize: 11, color: "rgba(255,255,255,0.35)", marginBottom: 16 } }, "每周体重均值 vs 目标区间（3-5%/周）"),
+      e("div", { style: { background: "rgba(255,255,255,0.03)", borderRadius: 18, padding: "16px 8px", marginBottom: 16 } },
+        e(WeightTrendChart, { weeklyData: weeklyWeights, plan: PLAN })
+      ),
+      e("div", { style: { display: "flex", gap: 16, justifyContent: "center", marginBottom: 20, flexWrap: "wrap" } },
+        [{ color: "#6ee7b7", label: "实际体重" }, { color: "rgba(110,231,183,0.25)", label: "目标中线", dash: true }, { color: "rgba(110,231,183,0.15)", label: "3-5%区间", band: true }, { color: "#fbbf24", label: "目标75kg", dash: true }].map(item =>
+          e("div", { key: item.label, style: { display: "flex", alignItems: "center", gap: 6 } },
+            item.band ? e("div", { style: { width: 14, height: 10, borderRadius: 2, background: item.color } }) :
+            item.dash ? e("div", { style: { width: 14, height: 0, borderTop: `2px dashed ${item.color}` } }) :
+            e("div", { style: { width: 10, height: 10, borderRadius: 5, background: item.color } }),
+            e("span", { style: { fontSize: 10, color: "rgba(255,255,255,0.45)" } }, item.label)
+          )
+        )
+      ),
+      e("div", { style: { background: "rgba(110,231,183,0.06)", borderRadius: 18, padding: 18, marginBottom: 16 } },
+        e("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 10 } }, "周减重目标"),
+        e("div", { style: { display: "flex", alignItems: "center", justifyContent: "center", gap: 16 } },
+          e("button", { onClick: () => setLossRate(p => Math.max(1, parseFloat((p-0.5).toFixed(1)))), style: { width: 40, height: 40, borderRadius: 12, border: "1px solid rgba(110,231,183,0.3)", background: "transparent", color: "#6ee7b7", fontSize: 20, cursor: "pointer" } }, "−"),
+          e("div", { style: { textAlign: "center" } },
+            e("div", { style: { fontSize: 32, fontWeight: 800, color: "#6ee7b7", fontVariantNumeric: "tabular-nums" } }, lossRate, "%"),
+            e("div", { style: { fontSize: 11, color: "rgba(255,255,255,0.35)" } }, "≈ ", (latestWeight*lossRate/100).toFixed(2), " kg/周")
+          ),
+          e("button", { onClick: () => setLossRate(p => Math.min(6, parseFloat((p+0.5).toFixed(1)))), style: { width: 40, height: 40, borderRadius: 12, border: "1px solid rgba(110,231,183,0.3)", background: "transparent", color: "#6ee7b7", fontSize: 20, cursor: "pointer" } }, "+")
+        ),
+        e("div", { style: { display: "flex", justifyContent: "space-between", marginTop: 10, fontSize: 10, color: "rgba(255,255,255,0.25)" } }, e("span", null, "保守 1%"), e("span", null, "激进 6%"))
+      ),
+      stats ? e("div", { style: { background: "rgba(255,255,255,0.04)", borderRadius: 18, padding: 18 } },
+        e("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 14 } }, "数据统计"),
+        [
+          { label: "已追踪", val: `${stats.weeks} 周` },
+          { label: "总减重", val: `${stats.totalLoss.toFixed(1)} kg`, color: stats.totalLoss > 0 ? "#6ee7b7" : "#ff4d6a" },
+          { label: "周均减重", val: `${stats.avgPerWeek.toFixed(2)} kg`, color: stats.avgPerWeek > 0 ? "#6ee7b7" : "#ff4d6a" },
+          { label: "周均减幅", val: `${stats.pctPerWeek.toFixed(1)}%`, color: stats.pctPerWeek >= PLAN.weeklyLossMin*100 ? "#6ee7b7" : "#fbbf24" },
+          { label: `按${lossRate}%目标应到`, val: `${stats.expectedWeight.toFixed(1)} kg`, color: "#60a5fa" },
+          { label: "与目标差距", val: `${stats.diff > 0 ? "+" : ""}${stats.diff.toFixed(1)} kg`, color: stats.diff > 1 ? "#ff4d6a" : stats.diff > 0 ? "#fbbf24" : "#6ee7b7" },
+        ].map((item, i) => e("div", { key: i, style: { display: "flex", justifyContent: "space-between", padding: "7px 0", borderBottom: i < 5 ? "1px solid rgba(255,255,255,0.04)" : "none" } },
+          e("span", { style: { fontSize: 13, color: "rgba(255,255,255,0.5)" } }, item.label),
+          e("span", { style: { fontSize: 13, fontWeight: 700, color: item.color || "#fff", fontVariantNumeric: "tabular-nums" } }, item.val)
+        ))
+      ) : e("div", { style: { background: "rgba(255,255,255,0.04)", borderRadius: 18, padding: 24, textAlign: "center" } },
+        e("div", { style: { fontSize: 32, marginBottom: 8 } }, "📊"),
+        e("div", { style: { fontSize: 13, color: "rgba(255,255,255,0.4)" } }, "记录至少2周体重数据后"),
+        e("div", { style: { fontSize: 13, color: "rgba(255,255,255,0.4)" } }, "这里会显示详细统计")
+      ),
+      e("div", { style: { background: "rgba(251,191,36,0.06)", borderRadius: 18, padding: 18, marginTop: 16 } },
+        e("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 10, color: "#fbbf24" } }, "预计达标时间"),
+        (() => {
+          const wn = Math.log(PLAN.goalWeight / latestWeight) / Math.log(1 - lossRate/100);
+          const mo = (wn / 4.33).toFixed(1);
+          const td = new Date(); td.setDate(td.getDate() + wn * 7);
+          return e("div", null,
+            e("div", { style: { display: "flex", justifyContent: "space-between", marginBottom: 6 } },
+              e("span", { style: { fontSize: 13, color: "rgba(255,255,255,0.5)" } }, "按", lossRate, "%/周"),
+              e("span", { style: { fontSize: 13, fontWeight: 700, color: "#fbbf24" } }, "约 ", Math.ceil(wn), " 周（", mo, "个月）")
+            ),
+            e("div", { style: { display: "flex", justifyContent: "space-between" } },
+              e("span", { style: { fontSize: 13, color: "rgba(255,255,255,0.5)" } }, "预计到达"),
+              e("span", { style: { fontSize: 13, fontWeight: 700, color: "#fbbf24" } }, td.toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric" }))
+            )
+          );
+        })()
+      )
+    ),
+
+    // WEEK
+    tab === "week" && e("div", { style: { padding: "16px 20px" } },
+      e("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 4 } }, "本周概览"),
+      e("div", { style: { fontSize: 11, color: "rgba(255,255,255,0.35)", marginBottom: 20 } }, formatDate(weekDates[0]), " — ", formatDate(weekDates[6])),
+      e("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 8, marginBottom: 24 } },
+        [{ label: "日均热量", val: weekAvgCal, color: "#fbbf24" }, { label: "日均碳水", val: weekAvgCarb, color: "#60a5fa" }, { label: "日均蛋白", val: weekAvgProtein, color: "#f472b6" }, { label: "日均脂肪", val: weekAvgFat, color: "#a78bfa" }].map(item =>
+          e("div", { key: item.label, style: { background: "rgba(255,255,255,0.04)", borderRadius: 14, padding: "14px 8px", textAlign: "center" } },
+            e("div", { style: { fontSize: 18, fontWeight: 800, color: item.color, fontVariantNumeric: "tabular-nums" } }, item.val),
+            e("div", { style: { fontSize: 9, color: "rgba(255,255,255,0.35)", marginTop: 4, textTransform: "uppercase", letterSpacing: 0.5 } }, item.label)
+          )
+        )
+      ),
+      e("div", { style: { marginBottom: 20 } },
+        e("div", { style: { fontSize: 12, fontWeight: 600, color: "#60a5fa", marginBottom: 10 } }, "碳水摄入"),
+        e(MiniBar, { data: weekData.map(d => ({ value: d.carb, label: shortDay(d.date) })), max: carbTarget, color: "#60a5fa" }),
+        e("div", { style: { borderTop: "1px dashed rgba(96,165,250,0.2)", marginTop: 4, paddingTop: 2, textAlign: "right", fontSize: 10, color: "rgba(255,255,255,0.3)" } }, "目标 ", carbTarget, "g")
+      ),
+      e("div", { style: { marginBottom: 20 } },
+        e("div", { style: { fontSize: 12, fontWeight: 600, color: "#fbbf24", marginBottom: 10 } }, "热量摄入"),
+        e(MiniBar, { data: weekData.map(d => ({ value: d.cal, label: shortDay(d.date) })), max: targetCal, color: "#fbbf24" }),
+        e("div", { style: { borderTop: "1px dashed rgba(251,191,36,0.2)", marginTop: 4, paddingTop: 2, textAlign: "right", fontSize: 10, color: "rgba(255,255,255,0.3)" } }, "目标 ", targetCal, "kcal")
+      ),
+      e("div", null,
+        e("div", { style: { fontSize: 12, fontWeight: 600, color: "#6ee7b7", marginBottom: 10 } }, "本周体重"),
+        e("div", { style: { display: "flex", gap: 4 } },
+          weekDates.map(d => e("div", { key: d, style: { flex: 1, textAlign: "center" } },
+            e("div", { style: { fontSize: 13, fontWeight: 700, color: weights[d] ? "#6ee7b7" : "rgba(255,255,255,0.1)", marginBottom: 4, fontVariantNumeric: "tabular-nums" } }, weights[d] || "—"),
+            e("div", { style: { fontSize: 9, color: "rgba(255,255,255,0.3)" } }, shortDay(d))
+          ))
+        )
+      )
+    ),
+
+    // PLAN
+    tab === "plan" && e("div", { style: { padding: "16px 20px" } },
+      e("div", { style: { background: "rgba(255,255,255,0.04)", borderRadius: 18, padding: 20, marginBottom: 16 } },
+        e("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 16 } }, "当前目标"),
+        e("div", { style: { display: "flex", justifyContent: "space-around", marginBottom: 16 } },
+          e("div", { style: { textAlign: "center" } }, e("div", { style: { fontSize: 28, fontWeight: 800, color: "#60a5fa" } }, carbTarget, e("span", { style: { fontSize: 13, opacity: 0.5 } }, "g")), e("div", { style: { fontSize: 10, color: "rgba(255,255,255,0.4)" } }, "碳水")),
+          e("div", { style: { textAlign: "center" } }, e("div", { style: { fontSize: 28, fontWeight: 800, color: "#f472b6" } }, PLAN.protein, e("span", { style: { fontSize: 13, opacity: 0.5 } }, "g")), e("div", { style: { fontSize: 10, color: "rgba(255,255,255,0.4)" } }, "蛋白质（固定）")),
+          e("div", { style: { textAlign: "center" } }, e("div", { style: { fontSize: 28, fontWeight: 800, color: "#a78bfa" } }, PLAN.fat, e("span", { style: { fontSize: 13, opacity: 0.5 } }, "g")), e("div", { style: { fontSize: 10, color: "rgba(255,255,255,0.4)" } }, "脂肪（固定）"))
+        ),
+        e("div", { style: { textAlign: "center", fontSize: 13, color: "rgba(255,255,255,0.5)" } }, "日热量目标: ", e("span", { style: { color: "#fbbf24", fontWeight: 700 } }, targetCal, " kcal"))
+      ),
+      e("div", { style: { background: "rgba(96,165,250,0.08)", borderRadius: 18, padding: 20, marginBottom: 16 } },
+        e("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 4 } }, "调整碳水目标"),
+        e("div", { style: { fontSize: 11, color: "rgba(255,255,255,0.35)", marginBottom: 16 } }, "体重卡住7-10天不降？降低20-30g碳水"),
+        e("div", { style: { display: "flex", alignItems: "center", justifyContent: "center", gap: 20 } },
+          e("button", { onClick: () => adjustCarb(-10), style: { width: 48, height: 48, borderRadius: 14, border: "1px solid rgba(96,165,250,0.3)", background: "transparent", color: "#60a5fa", fontSize: 22, fontWeight: 600, cursor: "pointer" } }, "−"),
+          e("div", { style: { fontSize: 36, fontWeight: 800, color: "#60a5fa", fontVariantNumeric: "tabular-nums", minWidth: 80, textAlign: "center" } }, carbTarget),
+          e("button", { onClick: () => adjustCarb(10), style: { width: 48, height: 48, borderRadius: 14, border: "1px solid rgba(96,165,250,0.3)", background: "transparent", color: "#60a5fa", fontSize: 22, fontWeight: 600, cursor: "pointer" } }, "+")
+        ),
+        e("div", { style: { display: "flex", justifyContent: "space-between", marginTop: 12, fontSize: 10, color: "rgba(255,255,255,0.3)" } }, e("span", null, "底线 ", PLAN.minCarb, "g"), e("span", null, "起始 ", PLAN.startCarb, "g")),
+        e("div", { style: { marginTop: 8, background: "rgba(255,255,255,0.06)", borderRadius: 100, height: 6, position: "relative" } },
+          e("div", { style: { height: "100%", borderRadius: 100, background: "#60a5fa", width: `${((carbTarget-PLAN.minCarb)/(PLAN.startCarb-PLAN.minCarb))*100}%`, transition: "width 0.3s" } })
+        )
+      ),
+      e("div", { style: { background: "rgba(255,255,255,0.04)", borderRadius: 18, padding: 20 } },
+        e("div", { style: { fontSize: 14, fontWeight: 700, marginBottom: 14 } }, "计划总览"),
+        [
+          { label: "起始体重", val: `${PLAN.startWeight}kg` },
+          { label: "目标体重", val: `${PLAN.goalWeight}kg` },
+          { label: "当前体重", val: `${latestWeight}kg`, color: "#6ee7b7" },
+          { label: "已减", val: `${(PLAN.startWeight-latestWeight).toFixed(1)}kg`, color: "#6ee7b7" },
+          { label: "剩余", val: `${(latestWeight-PLAN.goalWeight).toFixed(1)}kg` },
+          { label: "比例", val: "碳50 : 蛋白30 : 脂20" },
+          { label: "策略", val: "蛋白质脂肪固定，只降碳水" },
+        ].map((item, i) => e("div", { key: i, style: { display: "flex", justifyContent: "space-between", padding: "8px 0", borderBottom: i < 6 ? "1px solid rgba(255,255,255,0.04)" : "none" } },
+          e("span", { style: { fontSize: 13, color: "rgba(255,255,255,0.5)" } }, item.label),
+          e("span", { style: { fontSize: 13, fontWeight: 600, color: item.color || "#fff" } }, item.val)
+        ))
+      )
+    )
+  );
+}
+
+ReactDOM.render(React.createElement(App), document.getElementById("root"));
+</script>
+</body>
+</html>
